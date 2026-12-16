@@ -19,4 +19,26 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+
+    sourceSets {
+        main {
+            assets.srcDir("$buildDir/generated/azanAssets")
+        }
+    }
+}
+
+tasks.register('copyAzanAssets', Copy) {
+    from(rootProject.projectDir) {
+        include 'index.html'
+        include 'manifest.json'
+        include 'service-worker.js'
+        include 'css/**'
+        include 'js/**'
+        include 'images/**'
+    }
+    into("$buildDir/generated/azanAssets")
+}
+
+tasks.named('preBuild').configure {
+    dependsOn 'copyAzanAssets'
 }
