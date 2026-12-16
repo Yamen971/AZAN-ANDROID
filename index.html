@@ -1,0 +1,192 @@
+
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#171514">
+
+    <title>AZAN | أذان</title>
+
+    <link rel="stylesheet" href="css/style.css">
+
+    <!-- PWA Manifest -->
+    <link rel="manifest" href="manifest.json">
+</head>
+
+<body>
+
+<div class="app-container">
+
+    <header class="header">
+        <div>
+            <h2>🌙 أذان</h2>
+            <p>صدقة على روح أجدادي</p>
+        </div>
+        <button class="theme-button" onclick="toggleTheme()" aria-label="تغيير المظهر">☀️</button>
+    </header>
+
+    <section class="clock-section">
+        <h1 id="clock">--:--:--</h1>
+        <p id="currentDate">جاري تحميل التاريخ...</p>
+    </section>
+
+    <section class="card next-prayer">
+        <div class="prayer-info">
+            <span class="small-title">الصلاة القادمة</span>
+            <h2 id="nextPrayerName">--</h2>
+            <p id="nextPrayerTime">--:--</p>
+        </div>
+        <div class="countdown">
+            <span>الوقت المتبقي</span>
+            <h2 id="countdown">00:00:00</h2>
+        </div>
+    </section>
+
+    <section class="section">
+        <div class="card location-box">
+            <label for="citySelect">📍 المدينة</label>
+            <select id="citySelect" onchange="changeCity()">
+                <option value="6october">6 أكتوبر</option>
+                <option value="cairo">القاهرة</option>
+                <option value="giza">الجيزة</option>
+                <option value="alex">الإسكندرية</option>
+                <option value="mansoura">المنصورة</option>
+                <option value="tanta">طنطا</option>
+                <option value="aswan">أسوان</option>
+                <option value="luxor">الأقصر</option>
+            </select>
+            <p class="note" id="locationNote">الموقع: 6 أكتوبر</p>
+        </div>
+    </section>
+
+    <section class="section">
+        <div class="section-header">
+            <h3>مواقيت الصلاة</h3>
+            <span class="section-hint">بتوقيت القاهرة المحلي</span>
+        </div>
+        <div class="prayer-list">
+            <div class="prayer-item"><span>الفجر</span><strong id="fajrTime">--:--</strong></div>
+            <div class="prayer-item"><span>الظهر</span><strong id="dhuhrTime">--:--</strong></div>
+            <div class="prayer-item"><span>العصر</span><strong id="asrTime">--:--</strong></div>
+            <div class="prayer-item"><span>المغرب</span><strong id="maghribTime">--:--</strong></div>
+            <div class="prayer-item"><span>العشاء</span><strong id="ishaTime">--:--</strong></div>
+        </div>
+    </section>
+
+    <section class="section">
+        <h3>خدمات إسلامية</h3>
+        <div class="services-grid">
+
+            <button class="service-card" onclick="openPage('quran')">
+                <div class="service-icon">📖</div>
+                <h4>القرآن الكريم</h4>
+                <p>وردك اليومي</p>
+            </button>
+
+            <button class="service-card" onclick="openPage('azkar')">
+                <div class="service-icon">📿</div>
+                <h4>الأذكار</h4>
+                <p>أذكار المسلم</p>
+            </button>
+
+            <button class="service-card" onclick="openPage('adhan')">
+                <div class="service-icon">🔊</div>
+                <h4>إعدادات الأذان</h4>
+                <p>اختر صوت الأذان</p>
+            </button>
+
+            <button class="service-card" onclick="openPage('dua')">
+                <div class="service-icon">🤲</div>
+                <h4>الأدعية</h4>
+                <p>أدعية متنوعة</p>
+            </button>
+
+            <button class="service-card" onclick="openPage('tasbeeh')">
+                <div class="service-icon">📿</div>
+                <h4>السبحة</h4>
+                <p>عداد التسبيح</p>
+            </button>
+
+            <button class="service-card" onclick="openPage('worship')">
+                <div class="service-icon">🌙</div>
+                <h4>قيام الليل والسنن</h4>
+                <p>النوافل والتهجد</p>
+            </button>
+
+            <button class="service-card" onclick="openPage('about')">
+                <div class="service-icon">ℹ️</div>
+                <h4>عن التطبيق</h4>
+                <p>معلومات وإعدادات</p>
+            </button>
+
+        </div>
+    </section>
+
+    <section class="section">
+        <div class="challenge-card">
+            <h3>🏆 رحلتي مع القرآن</h3>
+            <p>هدفك اليومي</p>
+            <strong id="dailyGoal">5 صفحات</strong>
+            <div class="progress-bar">
+                <div class="progress" id="progress"></div>
+            </div>
+            <div class="reading-controls">
+                <button onclick="changePages(1)">+</button>
+                <span id="pagesRead">0</span>
+                <button onclick="changePages(-1)">−</button>
+            </div>
+            <p id="progressText" class="challenge-note">قرأت 0 من 5 صفحات</p>
+            <p class="challenge-note">❤️ خطوة صغيرة كل يوم</p>
+        </div>
+    </section>
+
+    <nav class="bottom-nav">
+        <button class="active" onclick="scrollToTop()"><span>⌂</span>الرئيسية</button>
+        <button onclick="openPage('azkar')"><span>📿</span>الأذكار</button>
+        <button onclick="openPage('quran')"><span>📖</span>القرآن</button>
+        <button onclick="openPage('adhan')"><span>🔊</span>الأذان</button>
+    </nav>
+
+    <!-- DEVELOPER CREDITS -->
+    <footer class="developer-credits">
+        <p dir="rtl">
+            تمت البرمجة بالكامل من الألف إلى الياء
+            بواسطة المبرمج يامن ياسر (YOYO)
+        </p>
+
+        <p dir="ltr">
+            Fully programmed from A to Z by
+            Programmer Yamen Yasser (YOYO)
+        </p>
+    </footer>
+
+</div>
+
+<div id="pageModal" class="page-modal" onclick="modalBackdrop(event)">
+    <div class="modal-content">
+        <button class="close-button" onclick="closePage()">✕</button>
+        <h2 id="modalTitle">القسم</h2>
+        <div id="modalBody"></div>
+    </div>
+</div>
+
+<audio id="adhanAudio" preload="none"></audio>
+
+<script src="js/adhan.umd.min.js"></script>
+<script src="js/script.js"></script>
+
+<!-- SERVICE WORKER REGISTRATION -->
+<script>
+if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./service-worker.js")
+            .catch(error => {
+                console.error("Service Worker registration failed:", error);
+            });
+    });
+}
+</script>
+
+</body>
+</html>
