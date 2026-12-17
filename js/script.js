@@ -1801,3 +1801,160 @@ document.addEventListener(
     "DOMContentLoaded",
     startApp
 );
+
+/* =====================================
+   AZAN APP - SAFE IMPROVEMENTS
+   Add this block at the END of script.js
+===================================== */
+
+// Prevent invalid city values
+function validateSelectedCity() {
+    if (!cities[selectedCity]) {
+        selectedCity = "6october";
+        localStorage.setItem("azan_city", selectedCity);
+    }
+}
+
+// Refresh prayer schedules when Cairo date changes
+let lastCalculatedDate = "";
+
+const originalCalculatePrayerTimes = calculatePrayerTimes;
+
+calculatePrayerTimes = function () {
+    validateSelectedCity();
+    originalCalculatePrayerTimes();
+
+    if (todayPrayerSchedule) {
+        lastCalculatedDate = getTodayKey();
+    }
+};
+
+// More reliable prayer-time checking.
+// Avoids missing a prayer if the browser delays its timer.
+function checkPrayerTime() {
+    if (!todayPrayerSchedule) return;
+
+    const now = Date.now();
+
+    for (const key of prayerKeys) {
+        const prayerDate = todayPrayerSchedule[key];
+        if (!prayerDate) continue;
+
+        const prayerStamp = key + "_" + prayerDate.getTime();
+
+        // Trigger once when the prayer time has passed,
+        // within a safe 90-second window.
+        const difference = now - prayerDate.getTime();
+
+        if (
+            difference >= 0 &&
+            difference <= 90000 &&
+            lastPrayerCheck !== prayerStamp
+        ) {
+            lastPrayerCheck = prayerStamp;
+
+            showPrayerNotification(key);
+            playScheduledAdhan(key);
+        }
+    }
+}
+
+// Refresh schedules after midnight, even if the app stays open
+const originalAppTick = appTick;
+
+appTick = function () {
+    const currentDate = getTodayKey();
+
+    if (currentDate !== lastCalculatedDate) {
+        calculatePrayerTimes();
+    }
+
+    originalAppTick();
+};
+
+// Safe audio playback
+async function playScheduledAdhan(key) {
+    if (!getAdhanEnabled(key) || isDoNotDisturbNow()) return;
+
+    const player = getElement("adhanAudio");
+    if (!player) return;
+
+    try {
+        const file = await getAudio(key);
+        if (!file) return;
+
+        if (activeAudioUrl) {
+            URL.revokeObjectURL(activeAudioUrl);
+        }
+
+        activeAudioUrl = URL.createObjectURL(file);
+        player.src = activeAudioUrl;
+        await player.play();
+    } catch (error) {
+        console.warn("تعذر تشغيل الأذان تلقائيًا:", error);
+    }
+}
+
+// Safe audio preview
+async function previewAdhan(key) {
+    const player = getElement("adhanAudio");
+
+    if (!player) {
+        alert("مشغل الصوت غير موجود في الصفحة.");
+        return;
+    }
+
+    try {
+        const file = await getAudio(key);
+
+        if (!file) {
+            alert("ارفع ملف صوت لهذا الأذان أولًا.");
+            return;
+        }
+
+        if (activeAudioUrl) {
+            URL.revokeObjectURL(activeAudioUrl);
+        }
+
+        activeAudioUrl = URL.createObjectURL(file);
+        player.src = activeAudioUrl;
+        await player.play();
+    } catch (error) {
+        console.error(error);
+        alert("تعذر تشغيل الصوت. حاول مرة أخرى.");
+    }
+}
+
+// Clipboard fallback for Android WebView
+async function copyText(text) {
+    try {
+        if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(text);
+        } else {
+            const field = document.createElement("textarea");
+            field.value = text;
+            field.style.position = "fixed";
+            field.style.opacity = "0";
+            document.body.appendChild(field);
+            field.select();
+
+            const copied = document.execCommand("copy");
+            field.remove();
+
+            if (!copied) throw new Error("Copy failed");
+        }
+
+        alert("تم نسخ الدعاء");
+    } catch (error) {
+        console.error(error);
+        alert("تعذر النسخ على هذا الجهاز.");
+    }
+}
+
+// Release temporary audio URL when the app closes
+window.addEventListener("pagehide", () => {
+    if (activeAudioUrl) {
+        URL.revokeObjectURL(activeAudioUrl);
+        activeAudioUrl = null;
+    }
+});
