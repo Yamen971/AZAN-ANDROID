@@ -1,4 +1,3 @@
-
 package com.yoyo.azan;
 
 import android.app.AlarmManager;
@@ -14,7 +13,7 @@ public class NotificationHelper {
     public static final String CHANNEL_ID = "azan_prayers";
 
     public static void createChannel(Context context) {
-        if (Build.VERSION.SDK_INT >= 26) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
                 "إشعارات الصلاة",
@@ -26,7 +25,9 @@ public class NotificationHelper {
             NotificationManager manager =
                 context.getSystemService(NotificationManager.class);
 
-            manager.createNotificationChannel(channel);
+            if (manager != null) {
+                manager.createNotificationChannel(channel);
+            }
         }
     }
 
@@ -36,25 +37,25 @@ public class NotificationHelper {
         String prayerName,
         long timestamp
     ) {
+        if (timestamp <= System.currentTimeMillis()) return;
+
         Intent intent = new Intent(context, AlarmReceiver.class);
         intent.setAction("com.yoyo.azan.PRAYER_ALARM");
         intent.putExtra("key", key);
         intent.putExtra("prayerName", prayerName);
 
-        int requestCode = key.hashCode();
-
         PendingIntent pendingIntent = PendingIntent.getBroadcast(
             context,
-            requestCode,
+            key.hashCode(),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT |
             PendingIntent.FLAG_IMMUTABLE
         );
 
-        android.content.SharedPreferences prefs =
-            context.getSharedPreferences("azan_alarms", Context.MODE_PRIVATE);
-
-        prefs.edit()
+        context.getSharedPreferences(
+            "azan_alarms",
+            Context.MODE_PRIVATE
+        ).edit()
             .putLong("time_" + key, timestamp)
             .putString("name_" + key, prayerName)
             .apply();
@@ -94,8 +95,8 @@ public class NotificationHelper {
             "azan_alarms",
             Context.MODE_PRIVATE
         ).edit()
-         .remove("time_" + key)
-         .remove("name_" + key)
-         .apply();
+            .remove("time_" + key)
+            .remove("name_" + key)
+            .apply();
     }
 }
