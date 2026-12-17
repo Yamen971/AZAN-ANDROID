@@ -7,6 +7,7 @@
 
 const APP_TIME_ZONE = "Africa/Cairo";
 const DAILY_QURAN_GOAL = 5;
+const ANDROID_SCHEDULE_DAYS = 7;
 
 const cities = {
     "6october": { name: "6 أكتوبر", lat: 29.9285, lng: 30.9188 },
@@ -38,11 +39,19 @@ let lastCalculatedDay = "";
 let tasbeehCount = Number(localStorage.getItem("azan_tasbeeh") || 0);
 let activeAudioUrl = null;
 let audioUnlocked = false;
+let appInterval = null;
 
 function getAudioElement() {
     return document.getElementById("adhanAudio");
 }
 
+function isAndroidApp() {
+    return !!(
+        window.AndroidNotifications &&
+        typeof window.AndroidNotifications.schedulePrayer === "function" &&
+        typeof window.AndroidNotifications.cancelPrayer === "function"
+    );
+}
 
 /* =====================================
    BASIC HELPERS
@@ -74,18 +83,22 @@ function formatTime(date) {
     }).format(date);
 }
 
-function getTodayKey() {
+function getDateKey(date) {
     const parts = new Intl.DateTimeFormat("en-CA", {
         timeZone: APP_TIME_ZONE,
         year: "numeric",
         month: "2-digit",
         day: "2-digit"
-    }).formatToParts(new Date());
+    }).formatToParts(date);
 
     const values = {};
     parts.forEach(part => values[part.type] = part.value);
 
     return `${values.year}-${values.month}-${values.day}`;
+}
+
+function getTodayKey() {
+    return getDateKey(new Date());
 }
 
 function getCairoDate() {
@@ -130,7 +143,6 @@ function getCairoTimeParts(date = new Date()) {
     return result;
 }
 
-
 /* =====================================
    CLOCK AND DATE
 ===================================== */
@@ -165,7 +177,6 @@ function updateClock() {
     setText("currentDate", gregorian + " | " + hijri);
 }
 
-
 /* =====================================
    THEME
 ===================================== */
@@ -175,16 +186,11 @@ function toggleTheme() {
 
     const light = document.body.classList.contains("light");
 
-    localStorage.setItem(
-        "azan_theme",
-        light ? "light" : "dark"
-    );
+    localStorage.setItem("azan_theme", light ? "light" : "dark");
 
     const button = document.querySelector(".theme-button");
 
-    if (button) {
-        button.textContent = light ? "🌙" : "☀️";
-    }
+    if (button) button.textContent = light ? "🌙" : "☀️";
 }
 
 function loadTheme() {
@@ -193,19 +199,23 @@ function loadTheme() {
 
     if (theme === "light") {
         document.body.classList.add("light");
-
         if (button) button.textContent = "🌙";
     } else {
         document.body.classList.remove("light");
-
         if (button) button.textContent = "☀️";
     }
 }
 
-
 /* =====================================
    PRAYER TIMES
 ===================================== */
+
+function validateSelectedCity() {
+    if (!cities[selectedCity]) {
+        selectedCity = "6october";
+        localStorage.setItem("azan_city", selectedCity);
+    }
+}
 
 function calculateSchedule(date) {
     if (!window.adhan) {
@@ -214,39 +224,31 @@ function calculateSchedule(date) {
 
     const city = cities[selectedCity] || cities["6october"];
 
-    const coordinates = new adhan.Coordinates(
-        city.lat,
-        city.lng
-    );
-
+    const coordinates = new adhan.Coordinates(city.lat, city.lng);
     const parameters = adhan.CalculationMethod.Egyptian();
 
     parameters.madhab = adhan.Madhab.Shafi;
 
-    return new adhan.PrayerTimes(
-        coordinates,
-        date,
-        parameters
-    );
+    return new adhan.PrayerTimes(coordinates, date, parameters);
 }
 
 function calculatePrayerTimes() {
     try {
+        validateSelectedCity();
+
         const today = getCairoDate();
 
         todayPrayerSchedule = calculateSchedule(today);
-
-        tomorrowPrayerSchedule = calculateSchedule(
-            addDays(today, 1)
-        );
+        tomorrowPrayerSchedule = calculateSchedule(addDays(today, 1));
 
         lastCalculatedDay = getTodayKey();
 
         updatePrayerList();
         updateNextPrayer();
         updateLocationNote();
-
         initializePastPrayerChecks();
+
+        syncAndroidPrayerNotifications();
 
     } catch (error) {
         console.error("Prayer calculation error:", error);
@@ -261,19 +263,14 @@ function updatePrayerList() {
     if (!todayPrayerSchedule) return;
 
     prayerKeys.forEach(key => {
-        setText(
-            key + "Time",
-            formatTime(todayPrayerSchedule[key])
-        );
+        setText(key + "Time", formatTime(todayPrayerSchedule[key]));
     });
 }
 
 function updateLocationNote() {
     const city = cities[selectedCity];
 
-    if (city) {
-        setText("locationNote", "الموقع: " + city.name);
-    }
+    if (city) setText("locationNote", "الموقع: " + city.name);
 }
 
 function changeCity() {
@@ -282,7 +279,6 @@ function changeCity() {
     if (!select || !cities[select.value]) return;
 
     selectedCity = select.value;
-
     localStorage.setItem("azan_city", selectedCity);
 
     todayPrayerSchedule = null;
@@ -292,9 +288,7 @@ function changeCity() {
 }
 
 function getUpcomingPrayer() {
-    if (!todayPrayerSchedule || !tomorrowPrayerSchedule) {
-        return null;
-    }
+    if (!todayPrayerSchedule || !tomorrowPrayerSchedule) return null;
 
     const now = new Date();
 
@@ -323,11 +317,7 @@ function updateNextPrayer() {
     if (!nextPrayerObject) return;
 
     setText("nextPrayerName", nextPrayerObject.name);
-
-    setText(
-        "nextPrayerTime",
-        formatTime(nextPrayerObject.date)
-    );
+    setText("nextPrayerTime", formatTime(nextPrayerObject.date));
 
     const difference = Math.max(
         0,
@@ -346,6 +336,110 @@ function updateNextPrayer() {
     );
 }
 
+/* =====================================
+   ANDROID NATIVE NOTIFICATION SCHEDULER
+===================================== */
+
+const ANDROID_KEYS_STORAGE = "azan_android_scheduled_keys";
+
+function getSavedAndroidKeys() {
+    try {
+        const value = JSON.parse(
+            localStorage.getItem(ANDROID_KEYS_STORAGE) || "[]"
+        );
+
+        return Array.isArray(value) ? value : [];
+    } catch {
+        return [];
+    }
+}
+
+function cancelAllAndroidPrayerNotifications() {
+    if (!isAndroidApp()) return;
+
+    const savedKeys = getSavedAndroidKeys();
+
+    savedKeys.forEach(key => {
+        try {
+            window.AndroidNotifications.cancelPrayer(key);
+        } catch (error) {
+            console.error("Android alarm cancellation error:", error);
+        }
+    });
+
+    localStorage.setItem(ANDROID_KEYS_STORAGE, "[]");
+}
+
+function syncAndroidPrayerNotifications() {
+    if (!isAndroidApp()) return;
+
+    const oldKeys = getSavedAndroidKeys();
+
+    oldKeys.forEach(key => {
+        try {
+            window.AndroidNotifications.cancelPrayer(key);
+        } catch (error) {
+            console.error(error);
+        }
+    });
+
+    const newKeys = [];
+
+    if (
+        !getNotificationSetting() ||
+        !window.AndroidNotifications
+    ) {
+        localStorage.setItem(ANDROID_KEYS_STORAGE, "[]");
+        return;
+    }
+
+    const now = Date.now();
+    const baseDate = getCairoDate();
+
+    for (let day = 0; day < ANDROID_SCHEDULE_DAYS; day++) {
+        const date = addDays(baseDate, day);
+        let schedule;
+
+        try {
+            schedule = calculateSchedule(date);
+        } catch (error) {
+            console.error("Android schedule calculation error:", error);
+            continue;
+        }
+
+        const dateKey = getDateKey(schedule.fajr);
+
+        prayerKeys.forEach(key => {
+            if (!getPrayerNotificationEnabled(key)) return;
+
+            const prayerDate = schedule[key];
+
+            if (!(prayerDate instanceof Date)) return;
+            if (prayerDate.getTime() <= now) return;
+
+            if (isDoNotDisturbNow(prayerDate)) return;
+
+            const alarmKey = key + "_" + dateKey;
+
+            try {
+                window.AndroidNotifications.schedulePrayer(
+                    alarmKey,
+                    prayerNames[key],
+                    prayerDate.getTime()
+                );
+
+                newKeys.push(alarmKey);
+            } catch (error) {
+                console.error("Android alarm scheduling error:", error);
+            }
+        });
+    }
+
+    localStorage.setItem(
+        ANDROID_KEYS_STORAGE,
+        JSON.stringify(newKeys)
+    );
+}
 
 /* =====================================
    QURAN DAILY TRACKER
@@ -376,7 +470,6 @@ function changePages(amount) {
     pages = Math.max(0, pages + Number(amount || 0));
 
     localStorage.setItem("quran_pages", String(pages));
-
     updateQuranProgress();
 }
 
@@ -398,11 +491,8 @@ function updateQuranProgress() {
 
     const progress = getElement("progress");
 
-    if (progress) {
-        progress.style.width = percentage + "%";
-    }
+    if (progress) progress.style.width = percentage + "%";
 }
-
 
 /* =====================================
    MODAL SYSTEM
@@ -416,74 +506,41 @@ function openPage(page) {
     if (!modal || !title || !body) return;
 
     const pages = {
-        quran: {
-            title: "📖 القرآن الكريم",
-            render: renderQuran
-        },
-        azkar: {
-            title: "📿 الأذكار",
-            render: renderAzkar
-        },
-        adhan: {
-            title: "🔊 إعدادات الأذان",
-            render: renderAdhanSettings
-        },
-        dua: {
-            title: "🤲 الأدعية",
-            render: renderDuas
-        },
-        tasbeeh: {
-            title: "📿 السبحة الإلكترونية",
-            render: renderTasbeeh
-        },
-        about: {
-            title: "ℹ️ عن التطبيق",
-            render: renderAbout
-        },
-        worship: {
-            title: "🌙 قيام الليل والسنن",
-            render: renderWorship
-        }
+        quran: { title: "📖 القرآن الكريم", render: renderQuran },
+        azkar: { title: "📿 الأذكار", render: renderAzkar },
+        adhan: { title: "🔊 إعدادات الأذان", render: renderAdhanSettings },
+        dua: { title: "🤲 الأدعية", render: renderDuas },
+        tasbeeh: { title: "📿 السبحة الإلكترونية", render: renderTasbeeh },
+        about: { title: "ℹ️ عن التطبيق", render: renderAbout },
+        worship: { title: "🌙 قيام الليل والسنن", render: renderWorship }
     };
 
     if (!pages[page]) return;
 
     title.textContent = pages[page].title;
-
     body.innerHTML = "";
-
     pages[page].render(body);
 
     modal.style.display = "flex";
-
     document.body.style.overflow = "hidden";
 
-    if (page === "adhan") {
-        loadSavedAudioNames();
-    }
+    if (page === "adhan") loadSavedAudioNames();
 }
 
 function closePage() {
     const modal = getElement("pageModal");
 
-    if (modal) {
-        modal.style.display = "none";
-    }
+    if (modal) modal.style.display = "none";
 
     document.body.style.overflow = "";
 }
 
 function modalBackdrop(event) {
-    if (event.target === getElement("pageModal")) {
-        closePage();
-    }
+    if (event.target === getElement("pageModal")) closePage();
 }
 
 function scrollToTop() {
-    window.scrollTo({
-        top: 0,
-        behavior: "smooth"
-    });
+    window.scrollTo({ top: 0, behavior: "smooth" });
 
     document.querySelectorAll(".bottom-nav button").forEach(button => {
         button.classList.remove("active");
@@ -491,7 +548,6 @@ function scrollToTop() {
 
     document.querySelector(".bottom-nav button")?.classList.add("active");
 }
-
 
 /* =====================================
    QURAN SECTION
@@ -564,30 +620,24 @@ function renderQuran(container) {
             <p>هدفك اليوم ${DAILY_QURAN_GOAL} صفحات. تابع تقدمك من الصفحة الرئيسية.</p>
             <button class="action-button" onclick="closePage();scrollToTop()">متابعة الورد</button>
         </div>
-
         <div class="modal-card">
             <h3>معلومات عن القرآن الكريم</h3>
             <p>القرآن الكريم 114 سورة، مقسّم إلى 30 جزءًا و60 حزبًا، وعدد صفحاته في مصحف المدينة الشائع 604 صفحات.</p>
             <p class="muted">قد تختلف بعض تفاصيل التصنيف في مواضع وقع فيها خلاف بين أهل العلم.</p>
         </div>
-
         <div class="modal-card">
             <h3>فهرس سور القرآن الكريم</h3>
             <input class="modal-input" id="surahSearch" placeholder="ابحث عن سورة..." oninput="filterSurahs()">
             <div id="surahList"></div>
         </div>
-
         <p class="muted">الفهرس يعرض أسماء السور وعدد آياتها.</p>
     `;
 
-    renderSurahList(
-        surahs.map((surah, index) => [...surah, index + 1])
-    );
+    renderSurahList(surahs.map((surah, index) => [...surah, index + 1]));
 }
 
 function renderSurahList(list) {
     const target = getElement("surahList");
-
     if (!target) return;
 
     target.innerHTML = list.map(surah => `
@@ -601,9 +651,7 @@ function renderSurahList(list) {
 }
 
 function filterSurahs() {
-    const query = (
-        getElement("surahSearch")?.value || ""
-    ).trim();
+    const query = (getElement("surahSearch")?.value || "").trim();
 
     const filtered = surahs
         .map((surah, index) => [...surah, index + 1])
@@ -611,7 +659,6 @@ function filterSurahs() {
 
     renderSurahList(filtered);
 }
-
 
 /* =====================================
    AZKAR
@@ -630,7 +677,6 @@ const azkarGroups = {
             ["التسبيح","سبحان الله وبحمده.",100]
         ]
     },
-
     evening: {
         title: "أذكار المساء",
         items: [
@@ -642,7 +688,6 @@ const azkarGroups = {
             ["الاستغفار","أستغفر الله وأتوب إليه.",100]
         ]
     },
-
     afterPrayer: {
         title: "أذكار بعد الصلاة",
         items: [
@@ -665,18 +710,15 @@ function renderAzkar(container) {
                 <div class="service-icon">🌅</div>
                 <h4>أذكار الصباح</h4>
             </button>
-
             <button class="service-card" onclick="showAzkarGroup('evening')">
                 <div class="service-icon">🌇</div>
                 <h4>أذكار المساء</h4>
             </button>
-
             <button class="service-card" onclick="showAzkarGroup('afterPrayer')">
                 <div class="service-icon">🤲</div>
                 <h4>بعد الصلاة</h4>
             </button>
         </div>
-
         <div id="azkarGroupContent"></div>
     `;
 }
@@ -695,7 +737,6 @@ function showAzkarGroup(groupKey) {
             <div class="modal-card">
                 <h3>${item[0]}</h3>
                 <p>${item[1]}</p>
-
                 <div class="azkar-counter">
                     <span class="muted">التكرار: ${item[2]}</span>
                     <strong id="zekrCount${index}">${item[2]}</strong>
@@ -708,15 +749,12 @@ function showAzkarGroup(groupKey) {
 
 function countZekr(index, total) {
     const element = getElement("zekrCount" + index);
-
     if (!element) return;
 
     let current = Number(element.textContent);
-
     if (!Number.isFinite(current) || current <= 0) return;
 
     current--;
-
     element.textContent = current;
 
     if (current === 0) {
@@ -724,7 +762,6 @@ function countZekr(index, total) {
         element.textContent = "اكتمل ✓";
     }
 }
-
 
 /* =====================================
    DUAS
@@ -758,7 +795,6 @@ function renderDuas(container) {
 
 async function copyDua(index) {
     if (!duas[index]) return;
-
     await copyText(duas[index][1]);
 }
 
@@ -774,11 +810,9 @@ async function copyText(text) {
             textarea.style.opacity = "0";
 
             document.body.appendChild(textarea);
-
             textarea.select();
 
             const copied = document.execCommand("copy");
-
             textarea.remove();
 
             if (!copied) throw new Error("Copy failed");
@@ -791,7 +825,6 @@ async function copyText(text) {
     }
 }
 
-
 /* =====================================
    TASBEEH
 ===================================== */
@@ -800,18 +833,9 @@ function renderTasbeeh(container) {
     container.innerHTML = `
         <div class="tasbeeh-display">
             <p>سبحان الله وبحمده</p>
-
-            <div class="tasbeeh-number" id="tasbeehNumber">
-                ${tasbeehCount}
-            </div>
-
-            <button class="tasbeeh-button" onclick="increaseTasbeeh()">
-                سبّح
-            </button>
-
-            <button class="action-button secondary" onclick="resetTasbeeh()">
-                إعادة العداد
-            </button>
+            <div class="tasbeeh-number" id="tasbeehNumber">${tasbeehCount}</div>
+            <button class="tasbeeh-button" onclick="increaseTasbeeh()">سبّح</button>
+            <button class="action-button secondary" onclick="resetTasbeeh()">إعادة العداد</button>
         </div>
     `;
 }
@@ -819,11 +843,7 @@ function renderTasbeeh(container) {
 function increaseTasbeeh() {
     tasbeehCount++;
 
-    localStorage.setItem(
-        "azan_tasbeeh",
-        String(tasbeehCount)
-    );
-
+    localStorage.setItem("azan_tasbeeh", String(tasbeehCount));
     setText("tasbeehNumber", tasbeehCount);
 }
 
@@ -831,12 +851,9 @@ function resetTasbeeh() {
     if (!confirm("هل تريد تصفير العداد؟")) return;
 
     tasbeehCount = 0;
-
     localStorage.setItem("azan_tasbeeh", "0");
-
     setText("tasbeehNumber", "0");
 }
-
 
 /* =====================================
    SUNNAH PRAYERS & NIGHT PRAYER
@@ -859,14 +876,12 @@ function renderWorship(container) {
     container.innerHTML = `
         <div class="modal-card">
             <h3>السنن الرواتب</h3>
-
             <p>
                 المشهور من السنن الرواتب اثنتا عشرة ركعة:
                 ركعتان قبل الفجر، وأربع قبل الظهر،
                 وركعتان بعد الظهر، وركعتان بعد المغرب،
                 وركعتان بعد العشاء.
             </p>
-
             <p class="muted">
                 توجد اختلافات فقهية في بعض التفاصيل.
                 تُصلّى النوافل ركعتين ركعتين.
@@ -883,17 +898,11 @@ function renderWorship(container) {
 
         <div class="modal-card">
             <h3>قيام الليل والتهجد</h3>
-
             <p>
                 وقت قيام الليل من بعد صلاة العشاء إلى طلوع الفجر.
                 ويُسمّى تهجدًا غالبًا إذا كانت الصلاة بعد نوم.
             </p>
-
-            <p>
-                تُصلّى صلاة الليل ركعتين ركعتين،
-                ويُختم بالوتر.
-            </p>
-
+            <p>تُصلّى صلاة الليل ركعتين ركعتين، ويُختم بالوتر.</p>
             <p class="muted">
                 قال النبي ﷺ: «صلاة الليل مثنى مثنى»
                 — صحيح البخاري وصحيح مسلم.
@@ -902,35 +911,17 @@ function renderWorship(container) {
 
         <div class="modal-card">
             <h3>متابعة قيام الليل</h3>
-
-            <label class="muted" for="qiyamRakaat">
-                عدد الركعات (سجل شخصي)
-            </label>
-
-            <input
-                class="modal-input"
-                id="qiyamRakaat"
-                type="number"
-                min="0"
-                max="30"
-                step="1"
-                value="${savedRakaat}"
-            >
-
-            <button class="action-button" onclick="saveQiyamRakaat()">
-                حفظ العدد
-            </button>
-
-            <p class="muted">
-                السجل للتذكير فقط، ولا يحدد عددًا شرعيًا واجبًا.
-            </p>
+            <label class="muted" for="qiyamRakaat">عدد الركعات (سجل شخصي)</label>
+            <input class="modal-input" id="qiyamRakaat" type="number"
+                min="0" max="30" step="1" value="${savedRakaat}">
+            <button class="action-button" onclick="saveQiyamRakaat()">حفظ العدد</button>
+            <p class="muted">السجل للتذكير فقط، ولا يحدد عددًا شرعيًا واجبًا.</p>
         </div>
     `;
 }
 
 function saveQiyamRakaat() {
     const field = getElement("qiyamRakaat");
-
     if (!field) return;
 
     const parsed = Number.parseInt(field.value, 10);
@@ -939,16 +930,11 @@ function saveQiyamRakaat() {
         ? Math.max(0, Math.min(30, parsed))
         : 0;
 
-    localStorage.setItem(
-        "azan_qiyam_rakaat",
-        String(value)
-    );
-
+    localStorage.setItem("azan_qiyam_rakaat", String(value));
     field.value = String(value);
 
     alert("تم حفظ عدد الركعات.");
 }
-
 
 /* =====================================
    ABOUT
@@ -958,16 +944,13 @@ function renderAbout(container) {
     container.innerHTML = `
         <div class="modal-card">
             <h3>AZAN | أذان</h3>
-
             <p>
                 تطبيق إسلامي يساعدك على متابعة مواقيت الصلاة
                 والأذكار والورد اليومي.
             </p>
         </div>
-
         <div class="modal-card">
             <h3>المميزات الحالية</h3>
-
             <p>
                 • مواقيت الصلاة حسب المدينة
                 <br>• عداد الصلاة القادمة
@@ -979,19 +962,17 @@ function renderAbout(container) {
                 <br>• الوضع الليلي والنهاري
                 <br>• إعدادات صوت الأذان
                 <br>• قيام الليل والسنن الرواتب
+                <br>• إشعارات الصلاة على Android
             </p>
         </div>
-
         <div class="modal-card">
             <p class="muted">
-                تنبيه: تشغيل الصوت والإشعارات في الخلفية بعد إغلاق
-                التطبيق يحتاج دعمًا أصليًا من Android.
-                نسخة JavaScript وحدها لا تضمن ذلك.
+                تعمل إشعارات الصلاة على Android من خلال خدمة التنبيهات الأصلية.
+                أما تشغيل ملف الأذان الصوتي في الخلفية فيحتاج دعمًا إضافيًا من Android.
             </p>
         </div>
     `;
 }
-
 
 /* =====================================
    AUDIO DATABASE - INDEXED DB
@@ -1017,13 +998,8 @@ function openAudioDB() {
             }
         };
 
-        request.onsuccess = () => {
-            resolve(request.result);
-        };
-
-        request.onerror = () => {
-            reject(request.error);
-        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
     });
 }
 
@@ -1031,10 +1007,7 @@ async function saveAudio(key, file) {
     const db = await openAudioDB();
 
     return new Promise((resolve, reject) => {
-        const transaction = db.transaction(
-            DB_STORE,
-            "readwrite"
-        );
+        const transaction = db.transaction(DB_STORE, "readwrite");
 
         transaction.objectStore(DB_STORE).put(file, key);
 
@@ -1059,14 +1032,8 @@ async function getAudio(key) {
     const db = await openAudioDB();
 
     return new Promise((resolve, reject) => {
-        const transaction = db.transaction(
-            DB_STORE,
-            "readonly"
-        );
-
-        const request = transaction
-            .objectStore(DB_STORE)
-            .get(key);
+        const transaction = db.transaction(DB_STORE, "readonly");
+        const request = transaction.objectStore(DB_STORE).get(key);
 
         request.onsuccess = () => {
             const result = request.result || null;
@@ -1085,10 +1052,7 @@ async function deleteAudio(key) {
     const db = await openAudioDB();
 
     return new Promise((resolve, reject) => {
-        const transaction = db.transaction(
-            DB_STORE,
-            "readwrite"
-        );
+        const transaction = db.transaction(DB_STORE, "readwrite");
 
         transaction.objectStore(DB_STORE).delete(key);
 
@@ -1126,7 +1090,6 @@ async function playAudioFile(file) {
     releaseActiveAudioUrl();
 
     activeAudioUrl = URL.createObjectURL(file);
-
     audio.src = activeAudioUrl;
     audio.currentTime = 0;
 
@@ -1134,7 +1097,6 @@ async function playAudioFile(file) {
 
     audioUnlocked = true;
 }
-
 
 /* =====================================
    ADHAN SETTINGS
@@ -1152,9 +1114,7 @@ function setAdhanEnabled(key, enabled) {
 }
 
 function getPrayerNotificationEnabled(key) {
-    return localStorage.getItem(
-        "azan_prayer_notification_" + key
-    ) !== "false";
+    return localStorage.getItem("azan_prayer_notification_" + key) !== "false";
 }
 
 function savePrayerNotificationToggle(key, enabled) {
@@ -1164,6 +1124,8 @@ function savePrayerNotificationToggle(key, enabled) {
         "azan_prayer_notification_" + key,
         String(Boolean(enabled))
     );
+
+    syncAndroidPrayerNotifications();
 }
 
 function renderAdhanSettings(container) {
@@ -1172,92 +1134,56 @@ function renderAdhanSettings(container) {
     container.innerHTML = `
         <div class="modal-card">
             <h3>إعدادات التنبيه</h3>
-
             <p class="muted">
-                فعّل التنبيه للصلاة التي تريدها،
-                ثم اختر ملف الصوت الخاص بها.
+                فعّل التنبيه للصلاة التي تريدها، ثم اختر ملف الصوت الخاص بها.
             </p>
 
             <div class="setting-row">
                 <span>تفعيل إشعارات الصلاة</span>
-
-                <input
-                    type="checkbox"
-                    id="globalNotifications"
+                <input type="checkbox" id="globalNotifications"
                     ${getNotificationSetting() ? "checked" : ""}
-                    onchange="saveNotificationSetting(this.checked)"
-                >
+                    onchange="saveNotificationSetting(this.checked)">
             </div>
 
             <div class="setting-row">
-                <span>إذن المتصفح</span>
-
-                <button
-                    class="action-button"
-                    style="width:auto;margin:0"
-                    onclick="enableNotifications()"
-                >
-                    طلب الإذن
-                </button>
+                <span>${isAndroidApp() ? "إشعارات Android" : "إشعارات المتصفح"}</span>
+                <button class="action-button" style="width:auto;margin:0"
+                    onclick="enableNotifications()">تفعيل الإشعارات</button>
             </div>
 
             <div class="setting-row">
                 <span>تفعيل عدم الإزعاج</span>
-
-                <input
-                    type="checkbox"
-                    id="dndEnabled"
+                <input type="checkbox" id="dndEnabled"
                     ${dnd.enabled ? "checked" : ""}
-                    onchange="saveDndEnabled(this.checked)"
-                >
+                    onchange="saveDndEnabled(this.checked)">
             </div>
 
-            <label class="muted" for="dndStart">
-                بداية عدم الإزعاج
-            </label>
+            <label class="muted" for="dndStart">بداية عدم الإزعاج</label>
+            <input class="modal-input" type="time" id="dndStart"
+                value="${dnd.start}" onchange="saveDndTimes()">
 
-            <input
-                class="modal-input"
-                type="time"
-                id="dndStart"
-                value="${dnd.start}"
-                onchange="saveDndTimes()"
-            >
-
-            <label class="muted" for="dndEnd">
-                نهاية عدم الإزعاج
-            </label>
-
-            <input
-                class="modal-input"
-                type="time"
-                id="dndEnd"
-                value="${dnd.end}"
-                onchange="saveDndTimes()"
-            >
+            <label class="muted" for="dndEnd">نهاية عدم الإزعاج</label>
+            <input class="modal-input" type="time" id="dndEnd"
+                value="${dnd.end}" onchange="saveDndTimes()">
 
             <p class="muted">
-                خلال الفترة المحددة لن يصدر صوت الأذان
-                ولن تظهر إشعارات الصلاة من التطبيق.
+                خلال الفترة المحددة لن يصدر صوت الأذان ولن تظهر إشعارات الصلاة.
             </p>
         </div>
 
         <div id="adhanSettingsList"></div>
 
         <div class="modal-card">
-            <h3>ملاحظات مهمة</h3>
-
+            <h3>ملاحظات</h3>
             <p class="muted">
-                التنبيه الصوتي يعمل عندما تكون الصفحة مفتوحة
-                ويكون المتصفح قادرًا على تشغيل الصوت.
-                لا يمكن ضمان تشغيله بعد إغلاق الصفحة أو قفل الهاتف
-                في نسخة الويب.
+                إشعارات Android المجدولة تعمل من النظام حتى عند إغلاق التطبيق.
+                تشغيل ملف الأذان الصوتي المخصص يحتاج أن يكون التطبيق مفتوحًا
+                أو دعم تشغيل صوتي أصلي إضافي.
             </p>
         </div>
     `;
 
     const list = getElement("adhanSettingsList");
-
     if (!list) return;
 
     list.innerHTML = prayerKeys.map(key => `
@@ -1266,62 +1192,36 @@ function renderAdhanSettings(container) {
 
             <div class="setting-row">
                 <span>تشغيل صوت الأذان</span>
-
-                <input
-                    type="checkbox"
-                    id="enabled_${key}"
+                <input type="checkbox" id="enabled_${key}"
                     ${getAdhanEnabled(key) ? "checked" : ""}
-                    onchange="savePrayerToggle('${key}', this.checked)"
-                >
+                    onchange="savePrayerToggle('${key}', this.checked)">
             </div>
 
             <div class="setting-row">
                 <span>إشعار موعد الصلاة</span>
-
-                <input
-                    type="checkbox"
-                    id="notify_${key}"
+                <input type="checkbox" id="notify_${key}"
                     ${getPrayerNotificationEnabled(key) ? "checked" : ""}
-                    onchange="savePrayerNotificationToggle('${key}', this.checked)"
-                >
+                    onchange="savePrayerNotificationToggle('${key}', this.checked)">
             </div>
 
-            <label class="muted" for="audio_${key}">
-                ملف صوت الأذان
-            </label>
-
-            <input
-                class="modal-input"
-                type="file"
-                id="audio_${key}"
+            <label class="muted" for="audio_${key}">ملف صوت الأذان</label>
+            <input class="modal-input" type="file" id="audio_${key}"
                 accept="audio/*"
-                onchange="uploadAdhanAudio('${key}', this.files[0])"
-            >
+                onchange="uploadAdhanAudio('${key}', this.files[0])">
 
-            <p class="muted" id="audioName_${key}">
-                جارٍ تحميل بيانات الصوت...
-            </p>
+            <p class="muted" id="audioName_${key}">جارٍ تحميل بيانات الصوت...</p>
 
-            <button
-                class="action-button secondary"
-                onclick="previewAdhan('${key}')"
-            >
-                تجربة الصوت
-            </button>
+            <button class="action-button secondary"
+                onclick="previewAdhan('${key}')">تجربة الصوت</button>
 
-            <button
-                class="action-button danger"
-                onclick="removeAdhanAudio('${key}')"
-            >
-                حذف الصوت
-            </button>
+            <button class="action-button danger"
+                onclick="removeAdhanAudio('${key}')">حذف الصوت</button>
         </div>
     `).join("");
 }
 
 function savePrayerToggle(key, enabled) {
     if (!prayerKeys.includes(key)) return;
-
     setAdhanEnabled(key, enabled);
 }
 
@@ -1358,36 +1258,22 @@ async function loadSavedAudioNames() {
 
             setText(
                 "audioName_" + key,
-                file
-                    ? file.name || "ملف صوت محفوظ"
-                    : "لا يوجد ملف صوت محفوظ"
+                file ? (file.name || "ملف صوت محفوظ") : "لا يوجد ملف صوت محفوظ"
             );
         } catch (error) {
             console.error(error);
-
-            setText(
-                "audioName_" + key,
-                "تعذر قراءة ملف الصوت"
-            );
+            setText("audioName_" + key, "تعذر قراءة ملف الصوت");
         }
     }
 }
 
 async function removeAdhanAudio(key) {
     if (!prayerKeys.includes(key)) return;
-
-    if (!confirm("هل تريد حذف ملف الأذان لهذه الصلاة؟")) {
-        return;
-    }
+    if (!confirm("هل تريد حذف ملف الأذان لهذه الصلاة؟")) return;
 
     try {
         await deleteAudio(key);
-
-        setText(
-            "audioName_" + key,
-            "لا يوجد ملف صوت محفوظ"
-        );
-
+        setText("audioName_" + key, "لا يوجد ملف صوت محفوظ");
         alert("تم حذف الملف الصوتي.");
     } catch (error) {
         console.error(error);
@@ -1407,16 +1293,11 @@ async function previewAdhan(key) {
         }
 
         await playAudioFile(file);
-
     } catch (error) {
         console.error(error);
-
-        alert(
-            "لم يتمكن المتصفح من تشغيل الصوت. تأكد من وجود عنصر الصوت في HTML."
-        );
+        alert("تعذر تشغيل الصوت. تأكد من وجود عنصر الصوت في HTML.");
     }
 }
-
 
 /* =====================================
    NOTIFICATIONS & DND
@@ -1429,9 +1310,7 @@ const DEFAULT_DND = {
 };
 
 function getNotificationSetting() {
-    return localStorage.getItem(
-        "azan_notifications_enabled"
-    ) !== "false";
+    return localStorage.getItem("azan_notifications_enabled") !== "false";
 }
 
 function saveNotificationSetting(enabled) {
@@ -1439,13 +1318,13 @@ function saveNotificationSetting(enabled) {
         "azan_notifications_enabled",
         String(Boolean(enabled))
     );
+
+    syncAndroidPrayerNotifications();
 }
 
 function getDndSettings() {
     try {
-        const saved = JSON.parse(
-            localStorage.getItem("azan_dnd") || "null"
-        );
+        const saved = JSON.parse(localStorage.getItem("azan_dnd") || "null");
 
         return {
             ...DEFAULT_DND,
@@ -1458,13 +1337,10 @@ function getDndSettings() {
 
 function saveDndEnabled(enabled) {
     const settings = getDndSettings();
-
     settings.enabled = Boolean(enabled);
 
-    localStorage.setItem(
-        "azan_dnd",
-        JSON.stringify(settings)
-    );
+    localStorage.setItem("azan_dnd", JSON.stringify(settings));
+    syncAndroidPrayerNotifications();
 }
 
 function saveDndTimes() {
@@ -1472,14 +1348,11 @@ function saveDndTimes() {
     const end = getElement("dndEnd")?.value || DEFAULT_DND.end;
 
     const settings = getDndSettings();
-
     settings.start = start;
     settings.end = end;
 
-    localStorage.setItem(
-        "azan_dnd",
-        JSON.stringify(settings)
-    );
+    localStorage.setItem("azan_dnd", JSON.stringify(settings));
+    syncAndroidPrayerNotifications();
 }
 
 function isDoNotDisturbNow(date = new Date()) {
@@ -1488,16 +1361,12 @@ function isDoNotDisturbNow(date = new Date()) {
     if (!settings.enabled) return false;
 
     const parts = getCairoTimeParts(date);
-
     const nowMinutes = parts.hour * 60 + parts.minute;
 
     function toMinutes(value) {
-        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) {
-            return 0;
-        }
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) return 0;
 
         const [hours, minutes] = value.split(":").map(Number);
-
         return hours * 60 + minutes;
     }
 
@@ -1514,6 +1383,21 @@ function isDoNotDisturbNow(date = new Date()) {
 }
 
 async function enableNotifications() {
+    if (isAndroidApp()) {
+        saveNotificationSetting(true);
+
+        const toggle = getElement("globalNotifications");
+        if (toggle) toggle.checked = true;
+
+        syncAndroidPrayerNotifications();
+
+        alert(
+            "تم تفعيل جدولة إشعارات Android. تأكد من السماح بإشعارات التطبيق من إعدادات الهاتف."
+        );
+
+        return;
+    }
+
     if (!("Notification" in window)) {
         alert("هذا المتصفح لا يدعم الإشعارات.");
         return;
@@ -1526,12 +1410,9 @@ async function enableNotifications() {
             saveNotificationSetting(true);
 
             const toggle = getElement("globalNotifications");
-
             if (toggle) toggle.checked = true;
 
-            alert(
-                "تم السماح بإشعارات المتصفح. تأكد من تفعيل الإشعارات من إعدادات الجهاز أيضًا."
-            );
+            alert("تم السماح بإشعارات المتصفح.");
         } else {
             alert("لم يتم السماح بالإشعارات.");
         }
@@ -1545,6 +1426,7 @@ function showPrayerNotification(key) {
     if (!prayerKeys.includes(key)) return;
 
     if (
+        isAndroidApp() ||
         !getNotificationSetting() ||
         !getPrayerNotificationEnabled(key) ||
         isDoNotDisturbNow()
@@ -1553,17 +1435,14 @@ function showPrayerNotification(key) {
     }
 
     if (!("Notification" in window)) return;
-
     if (Notification.permission !== "granted") return;
 
     try {
-        const iconPath = "images/icon-192.png";
-
         new Notification(
             "حان الآن موعد صلاة " + prayerNames[key],
             {
                 body: "حي على الصلاة",
-                icon: iconPath,
+                icon: "images/icon-192.png",
                 tag: "azan-" + key,
                 renotify: false
             }
@@ -1573,9 +1452,8 @@ function showPrayerNotification(key) {
     }
 }
 
-
 /* =====================================
-   ADHAN SCHEDULER
+   ADHAN SCHEDULER - FOREGROUND AUDIO
 ===================================== */
 
 function getPrayerCheckStorageKey(key, prayerDate) {
@@ -1596,10 +1474,7 @@ function initializePastPrayerChecks() {
         const prayerDate = todayPrayerSchedule[key];
 
         if (prayerDate.getTime() < now - 90000) {
-            const storageKey = getPrayerCheckStorageKey(
-                key,
-                prayerDate
-            );
+            const storageKey = getPrayerCheckStorageKey(key, prayerDate);
 
             if (!localStorage.getItem(storageKey)) {
                 localStorage.setItem(storageKey, "past");
@@ -1610,23 +1485,15 @@ function initializePastPrayerChecks() {
 
 async function playScheduledAdhan(key) {
     if (!prayerKeys.includes(key)) return;
-
-    if (!getAdhanEnabled(key) || isDoNotDisturbNow()) {
-        return;
-    }
+    if (!getAdhanEnabled(key) || isDoNotDisturbNow()) return;
 
     try {
         const file = await getAudio(key);
-
         if (!file) return;
 
         await playAudioFile(file);
-
     } catch (error) {
-        console.warn(
-            "تعذر تشغيل الأذان تلقائيًا:",
-            error
-        );
+        console.warn("تعذر تشغيل الأذان تلقائيًا:", error);
     }
 }
 
@@ -1637,23 +1504,15 @@ function checkPrayerTime() {
 
     for (const key of prayerKeys) {
         const prayerDate = todayPrayerSchedule[key];
-
         const difference = now - prayerDate.getTime();
+
+        if (difference < 0 || difference > 90000) continue;
 
         const prayerStamp = key + "_" + prayerDate.getTime();
 
-        if (difference < 0 || difference > 90000) {
-            continue;
-        }
+        if (lastPrayerCheck === prayerStamp) continue;
 
-        if (lastPrayerCheck === prayerStamp) {
-            continue;
-        }
-
-        const storageKey = getPrayerCheckStorageKey(
-            key,
-            prayerDate
-        );
+        const storageKey = getPrayerCheckStorageKey(key, prayerDate);
 
         if (localStorage.getItem(storageKey)) {
             lastPrayerCheck = prayerStamp;
@@ -1661,15 +1520,12 @@ function checkPrayerTime() {
         }
 
         lastPrayerCheck = prayerStamp;
-
         localStorage.setItem(storageKey, "done");
 
         showPrayerNotification(key);
-
         playScheduledAdhan(key);
     }
 }
-
 
 /* =====================================
    APP LOOP
@@ -1689,14 +1545,12 @@ function appTick() {
     }
 
     updateNextPrayer();
-
     checkPrayerTime();
 
     if (today !== localStorage.getItem("quran_date")) {
         loadQuranProgress();
     }
 }
-
 
 /* =====================================
    APP EVENTS
@@ -1738,24 +1592,17 @@ function startApp() {
         citySelect.value = selectedCity;
     } else {
         selectedCity = "6october";
+        localStorage.setItem("azan_city", selectedCity);
 
-        localStorage.setItem(
-            "azan_city",
-            selectedCity
-        );
-
-        if (citySelect) {
-            citySelect.value = selectedCity;
-        }
+        if (citySelect) citySelect.value = selectedCity;
     }
 
     calculatePrayerTimes();
-
     loadQuranProgress();
-
     updateClock();
 
-    setInterval(appTick, 1000);
+    if (appInterval) clearInterval(appInterval);
+    appInterval = setInterval(appTick, 1000);
 
     document.addEventListener("visibilitychange", () => {
         if (!document.hidden) {
@@ -1766,6 +1613,7 @@ function startApp() {
                 loadQuranProgress();
             } else {
                 updateNextPrayer();
+                syncAndroidPrayerNotifications();
             }
 
             updateClock();
@@ -1778,183 +1626,18 @@ function startApp() {
         if (getTodayKey() !== lastCalculatedDay) {
             calculatePrayerTimes();
             loadQuranProgress();
+        } else {
+            syncAndroidPrayerNotifications();
         }
     });
 
-    document.addEventListener(
-        "pointerdown",
-        unlockAudio,
-        { once: true }
-    );
+    document.addEventListener("pointerdown", unlockAudio, { once: true });
 
-    window.addEventListener("beforeunload", () => {
-        releaseActiveAudioUrl();
-    });
+    window.addEventListener("pagehide", releaseActiveAudioUrl);
 }
-
 
 /* =====================================
    INITIALIZATION
 ===================================== */
 
-document.addEventListener(
-    "DOMContentLoaded",
-    startApp
-);
-
-/* =====================================
-   AZAN APP - SAFE IMPROVEMENTS
-   Add this block at the END of script.js
-===================================== */
-
-// Prevent invalid city values
-function validateSelectedCity() {
-    if (!cities[selectedCity]) {
-        selectedCity = "6october";
-        localStorage.setItem("azan_city", selectedCity);
-    }
-}
-
-// Refresh prayer schedules when Cairo date changes
-let lastCalculatedDate = "";
-
-const originalCalculatePrayerTimes = calculatePrayerTimes;
-
-calculatePrayerTimes = function () {
-    validateSelectedCity();
-    originalCalculatePrayerTimes();
-
-    if (todayPrayerSchedule) {
-        lastCalculatedDate = getTodayKey();
-    }
-};
-
-// More reliable prayer-time checking.
-// Avoids missing a prayer if the browser delays its timer.
-function checkPrayerTime() {
-    if (!todayPrayerSchedule) return;
-
-    const now = Date.now();
-
-    for (const key of prayerKeys) {
-        const prayerDate = todayPrayerSchedule[key];
-        if (!prayerDate) continue;
-
-        const prayerStamp = key + "_" + prayerDate.getTime();
-
-        // Trigger once when the prayer time has passed,
-        // within a safe 90-second window.
-        const difference = now - prayerDate.getTime();
-
-        if (
-            difference >= 0 &&
-            difference <= 90000 &&
-            lastPrayerCheck !== prayerStamp
-        ) {
-            lastPrayerCheck = prayerStamp;
-
-            showPrayerNotification(key);
-            playScheduledAdhan(key);
-        }
-    }
-}
-
-// Refresh schedules after midnight, even if the app stays open
-const originalAppTick = appTick;
-
-appTick = function () {
-    const currentDate = getTodayKey();
-
-    if (currentDate !== lastCalculatedDate) {
-        calculatePrayerTimes();
-    }
-
-    originalAppTick();
-};
-
-// Safe audio playback
-async function playScheduledAdhan(key) {
-    if (!getAdhanEnabled(key) || isDoNotDisturbNow()) return;
-
-    const player = getElement("adhanAudio");
-    if (!player) return;
-
-    try {
-        const file = await getAudio(key);
-        if (!file) return;
-
-        if (activeAudioUrl) {
-            URL.revokeObjectURL(activeAudioUrl);
-        }
-
-        activeAudioUrl = URL.createObjectURL(file);
-        player.src = activeAudioUrl;
-        await player.play();
-    } catch (error) {
-        console.warn("تعذر تشغيل الأذان تلقائيًا:", error);
-    }
-}
-
-// Safe audio preview
-async function previewAdhan(key) {
-    const player = getElement("adhanAudio");
-
-    if (!player) {
-        alert("مشغل الصوت غير موجود في الصفحة.");
-        return;
-    }
-
-    try {
-        const file = await getAudio(key);
-
-        if (!file) {
-            alert("ارفع ملف صوت لهذا الأذان أولًا.");
-            return;
-        }
-
-        if (activeAudioUrl) {
-            URL.revokeObjectURL(activeAudioUrl);
-        }
-
-        activeAudioUrl = URL.createObjectURL(file);
-        player.src = activeAudioUrl;
-        await player.play();
-    } catch (error) {
-        console.error(error);
-        alert("تعذر تشغيل الصوت. حاول مرة أخرى.");
-    }
-}
-
-// Clipboard fallback for Android WebView
-async function copyText(text) {
-    try {
-        if (navigator.clipboard && window.isSecureContext) {
-            await navigator.clipboard.writeText(text);
-        } else {
-            const field = document.createElement("textarea");
-            field.value = text;
-            field.style.position = "fixed";
-            field.style.opacity = "0";
-            document.body.appendChild(field);
-            field.select();
-
-            const copied = document.execCommand("copy");
-            field.remove();
-
-            if (!copied) throw new Error("Copy failed");
-        }
-
-        alert("تم نسخ الدعاء");
-    } catch (error) {
-        console.error(error);
-        alert("تعذر النسخ على هذا الجهاز.");
-    }
-}
-
-// Release temporary audio URL when the app closes
-window.addEventListener("pagehide", () => {
-    if (activeAudioUrl) {
-        URL.revokeObjectURL(activeAudioUrl);
-        activeAudioUrl = null;
-    }
-});
+document.addEventListener("DOMContentLoaded", startApp);
